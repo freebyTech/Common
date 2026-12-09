@@ -30,7 +30,11 @@ public static class UsageMeteringRegistration
   private static IServiceCollection AddUsageMeteringCore(this IServiceCollection services)
   {
     // Defaults registered only if the host hasn't supplied its own (TryAdd*).
-    services.TryAddScoped<IUsageContextResolver, TierMappingContextResolver>();
+    // Registered through factories, here and for the two meters below, on purpose: a host uses
+    // only one store, and has no reason to supply the ports the other one needs. A factory is
+    // built when it is first asked for, so the unused half is never constructed and a host that
+    // validates its services at startup (ValidateOnBuild) is not failed over it.
+    services.TryAddScoped<IUsageContextResolver>(provider => ActivatorUtilities.CreateInstance<TierMappingContextResolver>(provider));
     services.TryAddSingleton<IUsageStore, InMemoryUsageStore>();
     services.TryAddSingleton<IUsageOverrideStore, NoOpUsageOverrideStore>();
 
@@ -46,12 +50,10 @@ public static class UsageMeteringRegistration
     services.TryAddSingleton<IRemoteUsageClient, HttpUsageClient>();
 
     // Which meter the app gets is configuration: UsageMetering:Store.
-    services.TryAddScoped<UsageService>();
-    services.TryAddScoped<RemoteUsageMeter>();
     services.TryAddScoped<IUsageMeter>(provider =>
       provider.GetRequiredService<IOptionsMonitor<UsageMeteringOptions>>().CurrentValue.UsesApiStore
-        ? provider.GetRequiredService<RemoteUsageMeter>()
-        : provider.GetRequiredService<UsageService>());
+        ? ActivatorUtilities.CreateInstance<RemoteUsageMeter>(provider)
+        : ActivatorUtilities.CreateInstance<UsageService>(provider));
     return services;
   }
 }

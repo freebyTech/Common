@@ -417,6 +417,58 @@ public class BackgroundSyncApiTests
     Assert.Equal("Bearer ann-token-1", handler.Requests[1].Authorization);
   }
 
+  // A host that validates its services at startup (ASP.NET Core does in Development) must start
+  // when it supplies only what its own store needs. Both hosts failed to start on this once.
+  private static readonly ServiceProviderOptions Strict = new() { ValidateOnBuild = true, ValidateScopes = true };
+
+  private sealed class SignedInUser : ICurrentUserAccessor
+  {
+    public bool IsAuthenticated => true;
+    public Guid UserId { get; } = Guid.NewGuid();
+  }
+
+  private sealed class NoPrivileges : IPrivilegeChecker
+  {
+    public bool Has(string privilege) => false;
+  }
+
+  [Fact]
+  public async Task A_host_of_the_api_store_starts_under_strict_validation_without_the_sql_stores_identity_ports()
+  {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddScoped<IUsageCallerAccessor, FixedCaller>();
+    services.AddScoped<IRemoteUsageClient, FakeUsageService>();
+    services.AddUsageMetering(options =>
+    {
+      options.Store = UsageMeteringOptions.ApiStore;
+      options.SyncMode = UsageSyncMode.Background;
+    });
+
+    await using var provider = services.BuildServiceProvider(Strict);
+    using var scope = provider.CreateScope();
+
+    Assert.IsType<RemoteUsageMeter>(scope.ServiceProvider.GetRequiredService<IUsageMeter>());
+    Assert.Single(provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<UsageSyncService>());
+  }
+
+  [Fact]
+  public async Task A_host_of_the_sql_store_starts_under_strict_validation_without_a_caller_accessor()
+  {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddScoped<ICurrentUserAccessor, SignedInUser>();
+    services.AddScoped<IPrivilegeChecker, NoPrivileges>();
+    services.AddScoped<IUsageStore, InMemoryUsageStore>();
+    services.AddUsageMetering(options => options.SyncMode = UsageSyncMode.Background);
+
+    await using var provider = services.BuildServiceProvider(Strict);
+    using var scope = provider.CreateScope();
+
+    Assert.IsType<UsageService>(scope.ServiceProvider.GetRequiredService<IUsageMeter>());
+    Assert.True((await scope.ServiceProvider.GetRequiredService<IUsageMeter>().CheckAsync("anything")).Allowed);
+  }
+
   [Fact]
   public async Task Without_a_caller_accessor_the_api_store_says_what_is_missing()
   {
